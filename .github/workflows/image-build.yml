@@ -83,7 +83,7 @@ jobs:
         uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0
         id: source_token
         with:
-          client-id: ${{ vars._IMAGE_BUILD_GITHUB_APP_CLIENT_ID }}
+          client-id: ${{ secrets._IMAGE_BUILD_GITHUB_APP_CLIENT_ID }}
           private-key: ${{ secrets._IMAGE_BUILD_GITHUB_APP_PEM }}
           owner: signstore-ios
           repositories: signstore-server
