@@ -20,7 +20,8 @@ permissions:
 env:
   SOURCE_SHA: ${{ inputs.sha }}
   IMAGE_TAG: ${{ inputs.tag }}
-  IMAGE: ghcr.io/signstore-ios/signstore-server
+  IMAGE: ${{ secrets._IMAGE_BUILD_CONTAINER_IMAGE }}
+  SOURCE_REPOSITORY: ${{ secrets._IMAGE_BUILD_SOURCE_REPOSITORY }}
 
 jobs:
   build:
@@ -29,6 +30,7 @@ jobs:
     timeout-minutes: 30
     steps:
       - name: Validate inputs
+        id: inputs
         env:
           GRADLE_CACHE_ENCRYPTION_KEY: ${{ secrets._IMAGE_BUILD_GRADLE_ENCRYPTION_KEY }}
         shell: bash
@@ -37,6 +39,13 @@ jobs:
           [[ "$SOURCE_SHA" =~ ^[a-f0-9]{40}$ ]] || { echo '::error::A full commit SHA is required'; exit 1; }
           [[ "$IMAGE_TAG" =~ ^v?[0-9]+\.[0-9]+\.[0-9]+$ ]] || { echo '::error::A SemVer tag is required'; exit 1; }
           [[ -n "$GRADLE_CACHE_ENCRYPTION_KEY" ]] || { echo '::error::Missing _IMAGE_BUILD_GRADLE_ENCRYPTION_KEY'; exit 1; }
+          [[ "$SOURCE_REPOSITORY" =~ ^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$ ]] || { echo '::error::Invalid _IMAGE_BUILD_SOURCE_REPOSITORY'; exit 1; }
+          [[ "$IMAGE" =~ ^ghcr\.io/[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$ ]] || { echo '::error::Invalid _IMAGE_BUILD_CONTAINER_IMAGE'; exit 1; }
+          SOURCE_OWNER=${SOURCE_REPOSITORY%%/*}
+          SOURCE_NAME=${SOURCE_REPOSITORY#*/}
+          echo "::add-mask::$SOURCE_NAME"
+          echo "::add-mask::${IMAGE#ghcr.io/}"
+          printf 'owner=%s\nrepository=%s\n' "$SOURCE_OWNER" "$SOURCE_NAME" >> "$GITHUB_OUTPUT"
 
       - name: Verify private GHCR package
         env:
@@ -53,7 +62,8 @@ jobs:
           import urllib.parse
           import urllib.request
 
-          scope = "repository:signstore-ios/signstore-server:pull"
+          image_path = os.environ["IMAGE"].removeprefix("ghcr.io/")
+          scope = f"repository:{image_path}:pull"
           token_url = "https://ghcr.io/token?" + urllib.parse.urlencode({"service": "ghcr.io", "scope": scope})
           credentials = base64.b64encode(f"{os.environ['GITHUB_ACTOR']}:{os.environ['REGISTRY_TOKEN']}".encode()).decode()
           request = urllib.request.Request(token_url, headers={"Authorization": f"Basic {credentials}"})
@@ -61,7 +71,7 @@ jobs:
               with urllib.request.urlopen(request, timeout=15) as response:
                   token = json.load(response)["token"]
               request = urllib.request.Request(
-                  "https://ghcr.io/v2/signstore-ios/signstore-server/tags/list",
+                  f"https://ghcr.io/v2/{image_path}/tags/list",
                   headers={"Authorization": f"Bearer {token}"},
               )
               with urllib.request.urlopen(request, timeout=15) as response:
@@ -85,14 +95,14 @@ jobs:
         with:
           client-id: ${{ secrets._IMAGE_BUILD_GITHUB_APP_CLIENT_ID }}
           private-key: ${{ secrets._IMAGE_BUILD_GITHUB_APP_PEM }}
-          owner: signstore-ios
-          repositories: signstore-server
+          owner: ${{ steps.inputs.outputs.owner }}
+          repositories: ${{ steps.inputs.outputs.repository }}
           permission-contents: read
 
       - name: Checkout source commit and tags
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          repository: signstore-ios/signstore-server
+          repository: ${{ env.SOURCE_REPOSITORY }}
           ref: ${{ inputs.sha }}
           token: ${{ steps.source_token.outputs.token }}
           fetch-depth: 0
@@ -143,5 +153,5 @@ jobs:
           DIGEST=$(cat build/jib-image.digest)
           [[ "$DIGEST" =~ ^sha256:[a-f0-9]{64}$ ]] || { echo '::error::Invalid image digest'; exit 1; }
           # shellcheck disable=SC2016
-          printf '### Container image\n\n- Image: `%s:%s`\n- Commit: `%s`\n- Digest: `%s`\n' \
-            "$IMAGE" "$IMAGE_TAG" "$SOURCE_SHA" "$DIGEST" >> "$GITHUB_STEP_SUMMARY"
+          printf '### Container image\n\n- Version: `%s`\n- Commit: `%s`\n- Digest: `%s`\n' \
+            "$IMAGE_TAG" "$SOURCE_SHA" "$DIGEST" >> "$GITHUB_STEP_SUMMARY"
