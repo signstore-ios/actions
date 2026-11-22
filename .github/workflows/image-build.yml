@@ -1,0 +1,147 @@
+name: Signstore Server Image Build
+run-name: "Signstore server image ${{ inputs.tag }}"
+
+on:
+  workflow_dispatch:
+    inputs:
+      sha:
+        description: Full source commit SHA
+        required: true
+        type: string
+      tag:
+        description: Existing version tag for the source commit
+        required: true
+        type: string
+
+permissions:
+  contents: read
+  packages: write
+
+env:
+  SOURCE_SHA: ${{ inputs.sha }}
+  IMAGE_TAG: ${{ inputs.tag }}
+  IMAGE: ghcr.io/signstore-ios/signstore-server
+
+jobs:
+  build:
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - name: Validate inputs
+        env:
+          GRADLE_CACHE_ENCRYPTION_KEY: ${{ secrets._IMAGE_BUILD_GRADLE_ENCRYPTION_KEY }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          [[ "$SOURCE_SHA" =~ ^[a-f0-9]{40}$ ]] || { echo '::error::A full commit SHA is required'; exit 1; }
+          [[ "$IMAGE_TAG" =~ ^v?[0-9]+\.[0-9]+\.[0-9]+$ ]] || { echo '::error::A SemVer tag is required'; exit 1; }
+          [[ -n "$GRADLE_CACHE_ENCRYPTION_KEY" ]] || { echo '::error::Missing _IMAGE_BUILD_GRADLE_ENCRYPTION_KEY'; exit 1; }
+
+      - name: Verify private GHCR package
+        env:
+          REGISTRY_TOKEN: ${{ github.token }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          python3 - <<'PY'
+          import base64
+          import json
+          import os
+          import sys
+          import urllib.error
+          import urllib.parse
+          import urllib.request
+
+          scope = "repository:signstore-ios/signstore-server:pull"
+          token_url = "https://ghcr.io/token?" + urllib.parse.urlencode({"service": "ghcr.io", "scope": scope})
+          credentials = base64.b64encode(f"{os.environ['GITHUB_ACTOR']}:{os.environ['REGISTRY_TOKEN']}".encode()).decode()
+          request = urllib.request.Request(token_url, headers={"Authorization": f"Basic {credentials}"})
+          try:
+              with urllib.request.urlopen(request, timeout=15) as response:
+                  token = json.load(response)["token"]
+              request = urllib.request.Request(
+                  "https://ghcr.io/v2/signstore-ios/signstore-server/tags/list",
+                  headers={"Authorization": f"Bearer {token}"},
+              )
+              with urllib.request.urlopen(request, timeout=15) as response:
+                  json.load(response)
+          except (urllib.error.URLError, ValueError, KeyError):
+              sys.exit("::error::Create a private GHCR package first and grant this repository package access")
+
+          try:
+              with urllib.request.urlopen(token_url, timeout=15):
+                  sys.exit("::error::The GHCR package permits anonymous access; make it private before publishing")
+          except urllib.error.HTTPError as error:
+              if error.code not in (401, 403):
+                  sys.exit("::error::Could not verify GHCR package visibility")
+          except urllib.error.URLError:
+              sys.exit("::error::Could not verify GHCR package visibility")
+          PY
+
+      - name: Get source repository token
+        uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0
+        id: source_token
+        with:
+          client-id: ${{ vars._IMAGE_BUILD_GITHUB_APP_CLIENT_ID }}
+          private-key: ${{ secrets._IMAGE_BUILD_GITHUB_APP_PEM }}
+          owner: signstore-ios
+          repositories: signstore-server
+          permission-contents: read
+
+      - name: Checkout source commit and tags
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: signstore-ios/signstore-server
+          ref: ${{ inputs.sha }}
+          token: ${{ steps.source_token.outputs.token }}
+          fetch-depth: 0
+          persist-credentials: false
+          path: source
+
+      - name: Verify source tag
+        working-directory: source
+        shell: bash
+        run: |
+          set -euo pipefail
+          [[ "$(git rev-parse HEAD)" == "$SOURCE_SHA" ]] || { echo '::error::Source commit mismatch'; exit 1; }
+          [[ "$(git rev-parse "refs/tags/$IMAGE_TAG^{commit}")" == "$SOURCE_SHA" ]] || { echo '::error::Tag does not match source commit'; exit 1; }
+
+      - name: Set up JDK 25
+        uses: actions/setup-java@v4
+        with:
+          distribution: corretto
+          java-version: '25'
+
+      # Cache only public dependencies; configuration-cache entries require encryption.
+      - name: Set up Gradle
+        uses: gradle/actions/setup-gradle@v4
+        with:
+          cache-encryption-key: ${{ secrets._IMAGE_BUILD_GRADLE_ENCRYPTION_KEY }}
+          gradle-home-cache-includes: |
+            caches/modules-2
+          gradle-home-cache-excludes: |
+            caches/*/kotlin-dsl
+            caches/*/groovy-dsl
+            caches/jars-*
+            caches/transforms-*
+            caches/*/transforms
+
+      - name: Sign in to GHCR
+        uses: docker/login-action@65b78e6e13532edd9afa3aa52ac7964289d1a9c1
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Build and publish image
+        working-directory: source
+        shell: bash
+        run: |
+          set -euo pipefail
+          ./gradlew jib --console=plain "-Djib.to.image=$IMAGE:$IMAGE_TAG"
+          DIGEST=$(cat build/jib-image.digest)
+          [[ "$DIGEST" =~ ^sha256:[a-f0-9]{64}$ ]] || { echo '::error::Invalid image digest'; exit 1; }
+          # shellcheck disable=SC2016
+          printf '### Container image\n\n- Image: `%s:%s`\n- Commit: `%s`\n- Digest: `%s`\n' \
+            "$IMAGE" "$IMAGE_TAG" "$SOURCE_SHA" "$DIGEST" >> "$GITHUB_STEP_SUMMARY"
