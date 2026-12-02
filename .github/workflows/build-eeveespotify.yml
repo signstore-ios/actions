@@ -67,11 +67,23 @@ jobs:
         id: signstore-token
         uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0
         with:
-          app-id: ${{ secrets._GITHUB_APP_ID }}
-          private-key: ${{ secrets._GITHUB_APP_PEM }}
+          client-id: ${{ secrets._IMAGE_BUILD_GITHUB_APP_CLIENT_ID }}
+          private-key: ${{ secrets._IMAGE_BUILD_GITHUB_APP_PEM }}
           owner: signstore-ios
           repositories: signstore-spotify
           permission-contents: read
+
+      # Created up front so missing App access fails before the long build. The token stays
+      # in step outputs only; it is not exposed to build scripts.
+      - name: Create signstore-apps write token
+        id: apps-token
+        uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0
+        with:
+          client-id: ${{ secrets._IMAGE_BUILD_GITHUB_APP_CLIENT_ID }}
+          private-key: ${{ secrets._IMAGE_BUILD_GITHUB_APP_PEM }}
+          owner: signstore-ios
+          repositories: signstore-apps
+          permission-contents: write
 
       - name: Checkout EeveeSpotifyReincarnated
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -280,17 +292,6 @@ jobs:
           echo "SIGNSTORE_IPA=$SIGNSTORE_IPA" >> "$GITHUB_ENV"
 
       # ─── Publish to this repository ────────────────────────────────────
-
-      # Created only now so the write token does not exist while third-party build tools run.
-      - name: Create signstore-apps write token
-        id: apps-token
-        uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0
-        with:
-          app-id: ${{ secrets._GITHUB_APP_ID }}
-          private-key: ${{ secrets._GITHUB_APP_PEM }}
-          owner: signstore-ios
-          repositories: signstore-apps
-          permission-contents: write
 
       - name: Checkout signstore-apps
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
