@@ -31,6 +31,11 @@ on:
         default: "signstore-US-FREE-34.conf"
         required: true
         type: string
+      remove_watch_app:
+        description: "Remove the Apple Watch app"
+        default: true
+        required: false
+        type: boolean
       runner:
         description: "macOS runner (macos-15-intel avoids arm64 queue shortages)"
         default: "macos-latest"
@@ -255,12 +260,31 @@ jobs:
           zip -qry "$(basename "$OUT_IPA")" Payload
           rm -rf Payload
 
-      - name: Strip Watch app (if any survived)
+      # ipapatch injects the iOS-only zxPluginsInject.dylib into the Watch binaries too, so a
+      # kept Watch app is always restored from the vanilla IPA instead of left in place.
+      - name: Remove or restore Watch app
+        env:
+          REMOVE_WATCH_APP: ${{ inputs.remove_watch_app }}
         run: |
           cd "$(dirname "$OUT_IPA")"
           rm -rf Payload
           unzip -q "$(basename "$OUT_IPA")"
           rm -rf Payload/Spotify.app/com.apple.WatchPlaceholder Payload/Spotify.app/Watch
+          WATCH_STATUS=removed
+          if [ "$REMOVE_WATCH_APP" = false ]; then
+            VANILLA="$RUNNER_TEMP/vanilla-watch"
+            rm -rf "$VANILLA"
+            unzip -q "$RUNNER_TEMP/spotify.ipa" -d "$VANILLA"
+            if [ -d "$VANILLA/Payload/Spotify.app/Watch" ]; then
+              cp -R "$VANILLA/Payload/Spotify.app/Watch" Payload/Spotify.app/Watch
+              WATCH_STATUS=kept
+            else
+              echo "::warning::The vanilla IPA has no Watch app to keep"
+              WATCH_STATUS="not in the vanilla IPA"
+            fi
+            rm -rf "$VANILLA"
+          fi
+          echo "WATCH_STATUS=$WATCH_STATUS" >> "$GITHUB_ENV"
           rm -f "$(basename "$OUT_IPA")"
           zip -qry "$(basename "$OUT_IPA")" Payload
           rm -rf Payload
@@ -355,6 +379,7 @@ jobs:
           {
             echo "### Published ${NAME}"
             echo "- EeveeSpotify ${EEVEE_VERSION}, Spotify ${SPOT_VERSION}"
+            echo "- Watch app: ${WATCH_STATUS}"
             echo "- SideloadLabs/EeveeSpotifyReincarnated@\`${EEVEE_SHA:0:7}\`"
             echo "- signstore-ios/signstore-spotify@\`${SIGNSTORE_SHA:0:7}\`"
           } >> "$GITHUB_STEP_SUMMARY"
