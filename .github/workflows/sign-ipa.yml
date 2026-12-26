@@ -31,6 +31,7 @@ on:
 
 permissions:
   contents: read
+  id-token: write
 
 jobs:
   sign:
@@ -39,7 +40,29 @@ jobs:
     defaults:
       run:
         shell: bash
+    env:
+      SIGNSTORE_API_URL: ${{ secrets._SIGNSTORE_API_URL }}
     steps:
+      - name: Prepare progress reporting
+        run: |
+          cat > "$RUNNER_TEMP/report-progress" <<'SCRIPT'
+          #!/usr/bin/env bash
+          # Progress is informational, so a failed report must not fail the signing.
+          report() {
+            [[ -n "$SIGNSTORE_API_URL" ]] || return 0
+            local signed_app_id token
+            signed_app_id=$(jq -er '.inputs.signedAppId | select(test("^[1-9][0-9]*$"))' "$GITHUB_EVENT_PATH") || return 1
+            token=$(curl -fsS --max-time 3 -H "Authorization: Bearer $ACTIONS_ID_TOKEN_REQUEST_TOKEN" \
+              "$ACTIONS_ID_TOKEN_REQUEST_URL&audience=signstore-server" | jq -er '.value') || return 1
+            curl -fsS --max-time 3 -o /dev/null -X PUT \
+              -H "Authorization: Bearer $token" -H "Content-Type: application/json" \
+              -d "{\"signingProgress\":$1}" "$SIGNSTORE_API_URL/signed-apps/$signed_app_id/signing-progress"
+          }
+          report "$1" 2>/dev/null || echo "::warning::Signing progress could not be reported."
+          SCRIPT
+          chmod +x "$RUNNER_TEMP/report-progress"
+          "$RUNNER_TEMP/report-progress" 10
+
       - name: Create signer access token
         id: signer-token
         uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0
@@ -75,6 +98,7 @@ jobs:
         env:
           IPA_DOWNLOAD_TOKEN: ${{ steps.signer-token.outputs.token }}
         run: |
+          "$RUNNER_TEMP/report-progress" 20
           url=$(jq -er '.inputs.downloadUrl | select(startswith("https://") and (test("[[:cntrl:]]") | not))' "$GITHUB_EVENT_PATH") || {
             echo "::error::downloadUrl must be an HTTPS URL"
             exit 1
@@ -85,6 +109,7 @@ jobs:
         env:
           CERTIFICATE_ID: ${{ inputs.certificateId }}
         run: |
+          "$RUNNER_TEMP/report-progress" 30
           if [[ ! "$CERTIFICATE_ID" =~ ^[0-9]+$ ]]; then
             echo "::error::certificateId must be numeric"
             exit 1
@@ -120,6 +145,7 @@ jobs:
           STORAGE_ENDPOINT: ${{ secrets.STORAGE_ENDPOINT }}
           STORAGE_BUCKET: ${{ secrets.STORAGE_BUCKET }}
         run: |
+          "$RUNNER_TEMP/report-progress" 70
           if ! object_key=$(jq -er '
             .inputs.appKey | strings
             | select(test("[^[:space:]]") and (test("[[:cntrl:]]") | not) and (endswith("/") | not))
